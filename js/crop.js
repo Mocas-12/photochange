@@ -58,36 +58,14 @@ export function initCrop(opts) {
   var pushHistory = opts.pushHistory;
   var onEdited = opts.onEdited || function () {};
 
-  /* 触屏捏合缩放：第二根手指落下进入捏合，按指距比例设定倍率；
-     捏合期间取消裁剪拖拽，抬起到单指后重新按下才继续框选 */
-  var activePtrs = new Map();
-  var pinch = null;
-  function ptrDist() {
-    var pts = Array.from(activePtrs.values());
-    return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-  }
   canvas.addEventListener("pointerdown", function (e) {
     if (!state.workingImage || !e.isPrimary) return;
     e.preventDefault();
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
-    activePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (activePtrs.size === 2) {
-      pinch = { startDist: ptrDist(), startZoom: window.__pcZoom || 1 };
-      state.dragging = false;
-      state.selection = null;
-      redraw();
-      return;
-    }
     state.dragging = true;
     state.selection = { x: canvasPoint(canvas, e).x, y: canvasPoint(canvas, e).y, w: 0, h: 0 };
   });
   canvas.addEventListener("pointermove", function (e) {
-    if (activePtrs.has(e.pointerId)) activePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pinch && activePtrs.size >= 2) {
-      var d = ptrDist();
-      if (pinch.startDist > 0) window.setViewZoom(pinch.startZoom * (d / pinch.startDist));
-      return;
-    }
     if (!state.dragging || !state.selection || !e.isPrimary) return;
     var p = canvasPoint(canvas, e);
     var ax = p.x - state.selection.x, ay = p.y - state.selection.y;
@@ -102,13 +80,48 @@ export function initCrop(opts) {
     redraw();
   });
   function endDrag(e) {
-    if (e && e.pointerId != null) activePtrs.delete(e.pointerId);
-    if (activePtrs.size < 2) pinch = null;
-    if (!e || e.isPrimary) state.dragging = false;
+    if (e.isPrimary) state.dragging = false;
   }
   canvas.addEventListener("pointerup", endDrag);
   canvas.addEventListener("pointercancel", endDrag);
   window.addEventListener("pointerup", endDrag);
+
+  /* 触屏捏合缩放：第二根手指落下进入捏合，按指距比例设定倍率；
+     捏合期间取消裁剪拖拽，手指全部抬起后重新按下才继续框选。
+     监听放在画布容器上：图片较扁或已缩小时，手指常落在画布外的空白处。
+     第二根手指的 isPrimary 恒为 false，这里不能按它过滤 */
+  var stage = canvas.parentElement;
+  var touches = new Map();
+  var pinch = null;
+  function touchDist() {
+    var pts = Array.from(touches.values());
+    return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+  }
+  /* 手指增减后以当前指距为新基准，避免倍率跳变 */
+  function rebasePinch() {
+    pinch = touches.size >= 2 ? { dist: touchDist(), zoom: window.__pcZoom || 1 } : null;
+  }
+  stage.addEventListener("pointerdown", function (e) {
+    if (!state.workingImage || e.pointerType !== "touch") return;
+    if (e.isPrimary) touches.clear();
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    rebasePinch();
+    if (pinch) {
+      state.dragging = false;
+      state.selection = null;
+      redraw();
+    }
+  });
+  stage.addEventListener("pointermove", function (e) {
+    if (!touches.has(e.pointerId)) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pinch.dist > 0) window.setViewZoom(pinch.zoom * (touchDist() / pinch.dist));
+  });
+  function endTouch(e) {
+    if (touches.delete(e.pointerId)) rebasePinch();
+  }
+  window.addEventListener("pointerup", endTouch);
+  window.addEventListener("pointercancel", endTouch);
 
   /* 键盘裁剪：方向键建/移选区，Shift+方向键调大小，Enter 应用，Esc 清除。
      stopPropagation 防止 page-switch 把方向键当翻页 */

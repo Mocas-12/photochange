@@ -95,6 +95,7 @@ photochange/
 │   ├── exporters.js    # 純粋エンコーダ：BMP / ICO / 目標サイズ二分探索 / オンデマンド jsPDF
 │   ├── state.js        # 共有ミュータブル編集状態（main/crop/watermark の共通土台）
 │   ├── crop.js         # 切り抜き & キャンバス ジェスチャ：選択ドラッグ / キーボード切り抜き / ピンチ ズーム
+│   ├── heic.js         # HEIC / HEIF デコード：libheif worker をオンデマンド起動、単体・一括で共用
 │   ├── watermark.js    # 透かし：テキスト/画像 × 9 分割/タイル。プレビュー & 書き出しで同一の描画コア
 │   ├── session.js      # セッション ストレージ：IndexedDB 読み書き
 │   ├── view-tools.js   # ビュー変換：ズーム / 回転 / 反転 / 定規 + ツールバー表示切替

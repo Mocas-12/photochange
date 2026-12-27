@@ -5,6 +5,7 @@
    ============================================================ */
 const { test, expect } = require("@playwright/test");
 const fs = require("node:fs");
+const path = require("node:path");
 
 /* 屏蔽数字字体等外链，保证测试封闭、快速、可离线跑 */
 test.beforeEach(async ({ page }) => {
@@ -473,6 +474,65 @@ test.describe("批量处理", () => {
   });
 });
 
+/* ---------- HEIC ---------- */
+/* fixtures 是真实的 HEVC 编码文件：页面 CSP 曾拦掉解码 worker，用假文件测不出来 */
+test.describe("HEIC", () => {
+  const fixture = (n) => path.join(__dirname, "fixtures", n);
+  const png = {
+    name: "c.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+  };
+  /* PNG 文件头里的宽高 */
+  const pngSize = async (d) => {
+    const b = fs.readFileSync(await d.path());
+    return b.readUInt32BE(16) + "x" + b.readUInt32BE(20);
+  };
+
+  test("单张 HEIC 解码进画布，方位与颜色正确", async ({ page }) => {
+    await freshPage(page);
+    await page.setInputFiles("#fileInput", fixture("quad-200x120.heic"));
+    await expect.poll(() => page.evaluate(() => {
+      const s = window.__pc_lastSrcCanvas;
+      return s ? s.width + "x" + s.height : "";
+    }), { timeout: 15000 }).toBe("200x120");
+    const px = await page.evaluate(() => {
+      const g = window.__pc_lastSrcCanvas.getContext("2d");
+      return [[50, 30], [150, 30], [50, 90]].map(([x, y]) => [...g.getImageData(x, y, 1, 1).data].slice(0, 3));
+    });
+    expect(px.map(classify)).toEqual(["red", "green", "blue"]);
+    expect(await page.locator("#fileName").inputValue()).toBe("quad-200x120");
+  });
+
+  test("批量混选 HEIC 与 PNG 全部导出，首张可预览", async ({ page }) => {
+    await freshPage(page);
+    const files = [fixture("quad-200x120.heic"), fixture("solid-120x200.heic")]
+      .map((f) => ({ name: path.basename(f), mimeType: "", buffer: fs.readFileSync(f) }));
+    await page.setInputFiles("#fileInput", [...files, png]);
+    await expect.poll(() => page.evaluate(() => (window.__pc_lastSrcCanvas || {}).width), { timeout: 15000 }).toBe(200);
+    const downloads = [];
+    page.on("download", (d) => downloads.push(d));
+    await page.evaluate(() => document.getElementById("downloadBtn").click());
+    await expect.poll(() => downloads.length, { timeout: 15000 }).toBe(3);
+    expect(downloads.map((d) => d.suggestedFilename())).toEqual(["quad-200x120.png", "solid-120x200.png", "c.png"]);
+    expect(await pngSize(downloads[0])).toBe("200x120");
+    expect(await pngSize(downloads[1])).toBe("120x200");
+  });
+
+  test("批量中损坏的 HEIC 只标记自身失败，不影响其余", async ({ page }) => {
+    await freshPage(page);
+    await page.setInputFiles("#fileInput", [
+      png,
+      { name: "bad.heic", mimeType: "image/heic", buffer: Buffer.from("not a heic file") },
+      { name: "ok.heic", mimeType: "image/heic", buffer: fs.readFileSync(fixture("solid-120x200.heic")) },
+    ]);
+    await page.evaluate(() => document.getElementById("downloadBtn").click());
+    const st = page.locator(".batch-status");
+    await expect(st.nth(2)).toContainText("✓", { timeout: 15000 });
+    await expect(st.nth(0)).toContainText("✓");
+    await expect(st.nth(1)).toContainText("✗ HEIC 解码失败");
+  });
+});
+
 /* ---------- 会话恢复 ---------- */
 test.describe("会话恢复", () => {
   test("刷新后可恢复上次的裁剪结果", async ({ page }) => {
@@ -787,6 +847,60 @@ test.describe("移动端视口", () => {
       return r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight + 1;
     });
     expect(vis).toBe(true);
+  });
+});
+
+/* ---------- 双指捏合 ---------- */
+test.describe("双指捏合", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  /* 经 CDP 注入真实触摸，由浏览器自己生成 PointerEvent（isPrimary、capture、touch-action 均与真机一致） */
+  async function setup(page) {
+    await freshPage(page);
+    expect(await uploadQuad(page)).toBe(true);
+    await page.evaluate(() => window.goToPage(1));
+    await page.waitForTimeout(1200);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, pts) => cdp.send("Input.dispatchTouchEvent", {
+      type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })),
+    });
+    const box = await page.locator(".canvas-wrap").boundingBox();
+    return { touch, cx: box.x + box.width / 2, cy: box.y + box.height / 2 };
+  }
+  const zoom = (page) => page.evaluate(() => window.__pcZoom);
+
+  test("张开放大、捏拢缩小，结束后单指仍可框选", async ({ page }) => {
+    const { touch, cx, cy } = await setup(page);
+    await touch("touchStart", [[cx - 30, cy]]);
+    await touch("touchStart", [[cx - 30, cy], [cx + 30, cy]]);
+    for (const d of [40, 50, 60]) await touch("touchMove", [[cx - d, cy], [cx + d, cy]]);
+    /* 触摸移动按帧合并派发，轮询等最后一帧到达 */
+    await expect.poll(() => zoom(page)).toBeCloseTo(2, 1);
+    await expect(page.locator("#zoom-text")).toHaveText("200%");
+    for (const d of [45, 30, 15]) await touch("touchMove", [[cx - d, cy], [cx + d, cy]]);
+    await expect.poll(() => zoom(page)).toBeCloseTo(0.5, 1);
+    await touch("touchEnd", []);
+
+    await page.evaluate(() => window.resetViewTransform());
+    await page.waitForTimeout(400);
+    await touch("touchStart", [[cx - 40, cy - 40]]);
+    await touch("touchMove", [[cx, cy]]);
+    await touch("touchMove", [[cx + 40, cy + 40]]);
+    await touch("touchEnd", []);
+    expect(await zoom(page)).toBe(1);
+    await page.evaluate(() => document.getElementById("cropApply").click());
+    const w = await page.evaluate(() => window.__pc_lastSrcCanvas.width);
+    expect(Math.abs(w - 80)).toBeLessThanOrEqual(2);
+  });
+
+  test("手指落在画布外的空白处也能缩放", async ({ page }) => {
+    const { touch, cx, cy } = await setup(page);
+    /* 画布 200px 宽，±130 均在画布外、容器内 */
+    await touch("touchStart", [[cx - 130, cy]]);
+    await touch("touchStart", [[cx - 130, cy], [cx + 130, cy]]);
+    for (const d of [110, 90, 65]) await touch("touchMove", [[cx - d, cy], [cx + d, cy]]);
+    await touch("touchEnd", []);
+    await expect.poll(() => zoom(page)).toBeCloseTo(0.5, 1);
   });
 });
 
