@@ -9,11 +9,11 @@
    ============================================================ */
 import { bmpBlob, icoBlob, blobUnderKB, flattenForExport, loadJsPdf } from "./js/exporters.js?v=73637cf2";
 import { sessionPut, sessionGet, sessionClear } from "./js/session.js?v=0523aecf";
-import { showTools } from "./js/view-tools.js?v=1f0caf24";
+import { showTools } from "./js/view-tools.js?v=83abc932";
 import { state, MAX_SIDE, HISTORY_MAX, HISTORY_BYTES_MAX } from "./js/state.js?v=a2a0241d";
 import { paintWatermark, wmActive, initWatermark } from "./js/watermark.js?v=e9740de3";
 import { toDecodable } from "./js/heic.js?v=c0ee4c3f";
-import { drawSelection, initCrop } from "./js/crop.js?v=ac36cf09";
+import { drawSelection, initCrop } from "./js/crop.js?v=77b18fc8";
 
 (function () {
   "use strict";
@@ -315,6 +315,7 @@ import { drawSelection, initCrop } from "./js/crop.js?v=ac36cf09";
     adjust.contrast = parseFloat(adjContrast.value) || 1;
     adjust.saturate = parseFloat(adjSaturate.value) || 1;
     drawScaled();
+    scheduleSessionSave();
   }
   adjBrightness.addEventListener("input", readAdjust);
   adjContrast.addEventListener("input", readAdjust);
@@ -527,8 +528,9 @@ import { drawSelection, initCrop } from "./js/crop.js?v=ac36cf09";
   }
   /* 渲染回归测试钩子：固定操作序列的导出管线输出可被断言 */
   window.__pcBuildExportCanvas = buildExportCanvas;
-  /* 按导出条设置编码；quiet=批量时不弹格式回退提示 */
-  async function encodeCanvas(cv, quiet) {
+  /* 按导出条设置编码。notes 是要告诉用户的事项（格式回退、超出目标体积），由调用方决定怎么展示 */
+  async function encodeCanvas(cv) {
+    var notes = [];
     var fmt = formatSelect.value;
     var ext = fmt;
     var mime = fmt === "png" ? "image/png" : fmt === "webp" ? "image/webp" : "image/jpeg";
@@ -543,21 +545,26 @@ import { drawSelection, initCrop } from "./js/crop.js?v=ac36cf09";
       var r = Math.min(pw / cv.width, ph / cv.height);
       pdf.addImage(dataUrl, "JPEG", (pw - cv.width * r) / 2, (ph - cv.height * r) / 2,
         cv.width * r, cv.height * r, "", "FAST");
-      return { blob: pdf.output("blob"), ext: "pdf" };
+      return { blob: pdf.output("blob"), ext: "pdf", notes: notes };
     }
-    if (fmt === "bmp") return { blob: bmpBlob(cv), ext: "bmp" };
-    if (fmt === "ico") return { blob: await icoBlob(cv), ext: "ico" };
+    if (fmt === "bmp") return { blob: bmpBlob(cv), ext: "bmp", notes: notes };
+    if (fmt === "ico") return { blob: await icoBlob(cv), ext: "ico", notes: notes };
     if (kb > 0 && fmt === "png") {
-      if (!quiet) alert("PNG 为无损格式，无法按体积压缩；已自动改用 JPG 压缩。");
+      notes.push("PNG 为无损格式，无法按体积压缩；已自动改用 JPG 压缩。");
       fmt = "jpg"; mime = "image/jpeg"; ext = "jpg";
     }
     if (fmt === "webp" && !CAN_WEBP) {
-      if (!quiet) alert("当前浏览器不支持导出 WebP，已自动改用 JPG。");
+      notes.push("当前浏览器不支持导出 WebP，已自动改用 JPG。");
       fmt = "jpg"; mime = "image/jpeg"; ext = "jpg";
     }
     if (fmt === "jpg") cv = flattenForExport(cv);
     var blob = kb > 0 ? await blobUnderKB(cv, mime, kb) : await toBlob(cv, mime, q);
-    return { blob: blob, ext: ext };
+    var overTarget = !!blob && kb > 0 && blob.size > kb * 1024;
+    if (overTarget) {
+      notes.push("压不到 " + kb + " KB：已用最低质量，文件仍有 " + Math.ceil(blob.size / 1024) +
+        " KB。可以先用「尺寸」把图片缩小，再重新导出。");
+    }
+    return { blob: blob, ext: ext, notes: notes, overTarget: overTarget };
   }
 
   /* ---------- 批量处理 ---------- */
@@ -620,11 +627,13 @@ import { drawSelection, initCrop } from "./js/crop.js?v=ac36cf09";
         if (resizeOn && tw > 0 && th > 0 && (cv.width !== tw || cv.height !== th)) {
           cv = resizeCanvas(cv, tw, th, fitMode.value);
         }
-        var res = await encodeCanvas(buildExportCanvas(cv), true);
+        var res = await encodeCanvas(buildExportCanvas(cv));
         if (!res.blob) throw new Error("编码失败");
         var base = (state.batchFiles[i].name || "image").replace(/\.[^.]+$/, "");
         triggerNamed(res.blob, res.ext, base);
-        if (st) st.textContent = "✓ " + Math.max(1, Math.round(res.blob.size / 1024)) + " KB";
+        if (st) st.textContent = res.overTarget
+          ? "⚠ " + Math.ceil(res.blob.size / 1024) + " KB，超出目标大小"
+          : "✓ " + Math.max(1, Math.round(res.blob.size / 1024)) + " KB";
       } catch (err) {
         if (st) st.textContent = "✗ " + ((err && err.message) || "失败");
       }
@@ -640,8 +649,9 @@ import { drawSelection, initCrop } from "./js/crop.js?v=ac36cf09";
     if (state.batchFiles.length > 1) { await exportBatch(); return; }
     if (!state.workingImage) { alert("请先上传并转换一张图片"); return; }
     try {
-      var res = await encodeCanvas(buildExportCanvas(state.workingImage), false);
+      var res = await encodeCanvas(buildExportCanvas(state.workingImage));
       if (res.blob) trigger(res.blob, res.ext);
+      if (res.notes.length) alert(res.notes.join("\n"));
     } catch (err) {
       alert("导出失败：" + err.message);
     }
@@ -661,7 +671,9 @@ import { drawSelection, initCrop } from "./js/crop.js?v=ac36cf09";
     } catch (_) { return false; }
   })();
   /* 模块初始化：水印监听 + 裁剪/手势（回调注入，模块不反向依赖本文件） */
-  initWatermark(drawScaled);
+  initWatermark(function () { drawScaled(); scheduleSessionSave(); });
+  window.addEventListener("pcviewedit", scheduleSessionSave);
+  fileNameInput.addEventListener("input", scheduleSessionSave);
   initCrop({
     canvas: canvas,
     stripAspect: stripAspect,

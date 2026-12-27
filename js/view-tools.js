@@ -27,13 +27,17 @@ function applyTransform() {
 }
 function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
 
+/* 旋转/镜像属于编辑结果（缩放只是观看），通知 main.js 存会话快照 */
+function notifyEdited() { window.dispatchEvent(new CustomEvent("pcviewedit")); }
+
 window.changeZoom = function (delta) { __zoom = clamp(__zoom + delta, 0.2, 4); applyTransform(); };
 /* 捏合缩放直接设定绝对倍率 */
 window.setViewZoom = function (z) { __zoom = clamp(z, 0.2, 4); applyTransform(); };
-window.rotateImage = function (deg) { __angle = (__angle + deg) % 360; window.currentRotation = __angle; applyTransform(); };
+window.rotateImage = function (deg) { __angle = (__angle + deg) % 360; window.currentRotation = __angle; applyTransform(); notifyEdited(); };
 window.toggleFlip = function (axis) {
   if (axis === "y") { __flipY = -__flipY; } else { __flipX = -__flipX; }
   applyTransform();
+  notifyEdited();
 };
 window.resetViewTransform = function () { __zoom = 1; __angle = 0; __flipX = 1; __flipY = 1; window.currentRotation = 0; applyTransform(); };
 window.toggleGrid = function () {
