@@ -95,6 +95,7 @@ photochange/
 │   ├── exporters.js    # Pure encoders: BMP / ICO / target-size binary search / on-demand jsPDF
 │   ├── state.js        # Shared mutable editing state (common ground for main/crop/watermark)
 │   ├── crop.js         # Crop & canvas gestures: selection drag / keyboard crop / pinch zoom
+│   ├── heic.js         # HEIC / HEIF decoding: on-demand libheif worker, shared by single & batch
 │   ├── watermark.js    # Watermark: text/image × 9-grid/tiled; one paint core for preview & export
 │   ├── session.js      # Session storage: IndexedDB read/write
 │   ├── view-tools.js   # View transforms: zoom / rotate / mirror / ruler + toolbar visibility

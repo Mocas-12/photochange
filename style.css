@@ -174,8 +174,8 @@ canvas{
   filter:drop-shadow(0 12px 32px rgba(0,0,0,.55));
   user-select:none;-webkit-user-select:none;
 }
-/* 图片加载后画布接管触摸：拖动=框选裁剪，不触发页面滚动 */
-body.has-image canvas{touch-action:none}
+/* 图片加载后画布区接管触摸：单指拖动=框选裁剪，双指=缩放，不触发页面滚动或整页缩放 */
+body.has-image .canvas-wrap,body.has-image canvas{touch-action:none}
 
 /* 空状态提示 */
 .canvas-hint{

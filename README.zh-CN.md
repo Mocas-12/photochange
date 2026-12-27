@@ -95,6 +95,7 @@ photochange/
 │   ├── exporters.js    # 纯编码器：BMP / ICO / 目标体积二分 / jsPDF 按需加载
 │   ├── state.js        # 共享可变编辑状态（main/crop/watermark 的公共面）
 │   ├── crop.js         # 裁剪与画布手势：选区拖拽 / 键盘裁剪 / 双指捏合
+│   ├── heic.js         # HEIC / HEIF 解码：按需启动 libheif worker，单图与批量共用
 │   ├── watermark.js    # 水印：文字/图片 × 九宫格/平铺，预览与导出共用绘制核心
 │   ├── session.js      # 会话存储：IndexedDB 读写
 │   ├── view-tools.js   # 视图变换：缩放 / 旋转 / 镜像 / 标尺 + 工具条显隐

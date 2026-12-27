@@ -4,7 +4,7 @@
    + 画布 + 底部导出条(格式/质量/目标体积/文件名/导出)
    模块边界：纯编码器 js/exporters.js，会话存储 js/session.js，
    视图工具 js/view-tools.js，裁剪手势 js/crop.js，
-   水印 js/watermark.js，共享可变状态 js/state.js。
+   水印 js/watermark.js，HEIC 解码 js/heic.js，共享可变状态 js/state.js。
    本文件持有绘制枢纽 drawScaled 与各工具的 UI 编排。
    ============================================================ */
 import { bmpBlob, icoBlob, blobUnderKB, flattenForExport, loadJsPdf } from "./js/exporters.js?v=73637cf2";
@@ -12,7 +12,8 @@ import { sessionPut, sessionGet, sessionClear } from "./js/session.js?v=0523aecf
 import { showTools } from "./js/view-tools.js?v=1f0caf24";
 import { state, MAX_SIDE, HISTORY_MAX, HISTORY_BYTES_MAX } from "./js/state.js?v=a2a0241d";
 import { paintWatermark, wmActive, initWatermark } from "./js/watermark.js?v=e9740de3";
-import { drawSelection, initCrop } from "./js/crop.js?v=de69bab3";
+import { toDecodable } from "./js/heic.js?v=c0ee4c3f";
+import { drawSelection, initCrop } from "./js/crop.js?v=ac36cf09";
 
 (function () {
   "use strict";
@@ -113,46 +114,20 @@ import { drawSelection, initCrop } from "./js/crop.js?v=de69bab3";
     state.batchFiles = [];
     batchPanel.classList.add("hidden");
     batchList.innerHTML = "";
-    if (isHeic(file)) {
-      loadHeicLib()
-        .then(function () { return window.heic2any({ blob: file, toType: "image/jpeg", quality: 0.92 }); })
-        .then(function (out) {
-          if (Array.isArray(out)) out = out[0];
-          decodeFile(out, (file.name || "image").replace(/\.hei[cf]$/i, ""));
-        })
-        .catch(function (err) { alert("图片加载失败：" + err.message); });
-      return;
-    }
-    decodeFile(file, null);
+    openInEditor(file);
   }
-  /* HEIC / HEIF（iPhone 照片）：浏览器不能直接解码时按需加载转换库，转 JPG 进画布 */
-  function isHeic(file) {
-    var n = (file.name || "").toLowerCase();
-    return file.type === "image/heic" || file.type === "image/heif" || /\.hei[cf]$/i.test(n);
-  }
-  function loadHeicLib() {
-    if (window.heic2any) return Promise.resolve();
-    /* 优先自托管，CDN 兜底：避免第三方脚本被墙或被劫持 */
-    var sources = ["./vendor/heic2any.min.js",
-      "https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js"];
-    return new Promise(function (resolve, reject) {
-      var attempt = 0;
-      function tryNext() {
-        var s = document.createElement("script");
-        s.onload = function () { resolve(); };
-        s.onerror = function () {
-          attempt += 1;
-          if (attempt < sources.length) tryNext();
-          else reject(new Error("HEIC 解码库加载失败，请检查网络后重试"));
-        };
-        s.src = sources[attempt];
-        document.head.appendChild(s);
-      }
-      tryNext();
+  /* 载入画布：HEIC 先转码。转码是异步的，期间又选了别的图则丢弃旧结果 */
+  var openSeq = 0;
+  function openInEditor(file) {
+    var seq = ++openSeq;
+    toDecodable(file).then(function (blob) {
+      if (seq === openSeq) decodeFile(blob, file.name);
+    }).catch(function (err) {
+      if (seq === openSeq) alert("图片加载失败：" + err.message);
     });
   }
-  function decodeFile(file, nameOverride) {
-    var url = URL.createObjectURL(file);
+  function decodeFile(blob, name) {
+    var url = URL.createObjectURL(blob);
     var img = new Image();
     img.onload = function () {
       URL.revokeObjectURL(url);
@@ -170,7 +145,7 @@ import { drawSelection, initCrop } from "./js/crop.js?v=de69bab3";
       window.__pcHasImage = true;
       showTools();
       drawScaled(); syncInputs();
-      fileNameInput.value = (nameOverride || file.name || "output").replace(/\.[^.]+$/, "");
+      fileNameInput.value = (name || "output").replace(/\.[^.]+$/, "");
       scheduleSessionSave();
     };
     img.onerror = function () {
@@ -594,7 +569,7 @@ import { drawSelection, initCrop } from "./js/crop.js?v=de69bab3";
     renderBatchList();
     batchPanel.classList.remove("hidden");
     /* 预览第一张：水印等效果照常实时可见 */
-    decodeFile(state.batchFiles[0], null);
+    openInEditor(state.batchFiles[0]);
   }
   function renderBatchList() {
     batchList.innerHTML = "";
@@ -610,9 +585,10 @@ import { drawSelection, initCrop } from "./js/crop.js?v=de69bab3";
       batchList.appendChild(li);
     });
   }
-  function decodeToCanvas(file) {
+  async function decodeToCanvas(file) {
+    var blob = await toDecodable(file);
     return new Promise(function (resolve, reject) {
-      var url = URL.createObjectURL(file);
+      var url = URL.createObjectURL(blob);
       var img = new Image();
       img.onload = function () {
         URL.revokeObjectURL(url);
