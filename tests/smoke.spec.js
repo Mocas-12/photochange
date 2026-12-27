@@ -220,6 +220,47 @@ test.describe("导出", () => {
     expect(size).toBeLessThanOrEqual(55 * 1024);
   });
 
+  /* 噪点图几乎压不动，1 KB 必然达不到 */
+  const uploadNoise = (page, names) => page.evaluate(async (names) => {
+    const c = document.createElement("canvas"); c.width = c.height = 300;
+    const g = c.getContext("2d"), im = g.createImageData(300, 300);
+    for (let i = 0; i < im.data.length; i++) im.data[i] = i % 4 === 3 ? 255 : Math.random() * 256;
+    g.putImageData(im, 0, 0);
+    const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+    const dt = new DataTransfer();
+    names.forEach((n) => dt.items.add(new File([blob], n, { type: "image/png" })));
+    const el = document.getElementById("fileInput");
+    el.files = dt.files;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }, names);
+
+  test("压不到目标体积：照常下载并提示，与格式回退提示同时可见", async ({ page }) => {
+    await freshPage(page);
+    await uploadNoise(page, ["n.png"]);
+    await page.waitForFunction(() => window.__pcHasImage === true);
+    const dl = page.waitForEvent("download", { timeout: 15000 });
+    await page.evaluate(() => {
+      document.getElementById("targetKB").value = "1";
+      document.getElementById("downloadBtn").click();
+    });
+    expect((await dl).suggestedFilename()).toBe("n.jpg");
+    await expect(page.locator("#alert-message")).toContainText("压不到 1 KB");
+    await expect(page.locator("#alert-message")).toContainText("已自动改用 JPG");
+  });
+
+  test("批量压不到目标体积：逐张标记，不弹窗", async ({ page }) => {
+    await freshPage(page);
+    await uploadNoise(page, ["a.png", "b.png"]);
+    await page.evaluate(() => {
+      document.getElementById("targetKB").value = "1";
+      document.getElementById("downloadBtn").click();
+    });
+    const st = page.locator(".batch-status");
+    await expect(st.nth(1)).toContainText("超出目标大小", { timeout: 15000 });
+    await expect(st.nth(0)).toContainText("超出目标大小");
+    await expect(page.locator("#custom-alert")).toBeHidden();
+  });
+
   test("BMP/ICO 编码器输出合法文件头", async ({ page }) => {
     await freshPage(page);
     expect(await uploadQuad(page)).toBe(true);
@@ -557,6 +598,40 @@ test.describe("会话恢复", () => {
   });
 });
 
+/* ---------- 参数改动自动保存 ---------- */
+test.describe("参数改动自动保存", () => {
+  const readSession = (page) => page.evaluate(() => new Promise((res) => {
+    const rq = indexedDB.open("photochange", 1);
+    rq.onsuccess = () => {
+      const get = rq.result.transaction("session", "readonly").objectStore("session").get("last");
+      get.onsuccess = () => { rq.result.close(); res(get.result && { meta: get.result.meta, view: get.result.view }); };
+    };
+  }));
+  const input = (id, value) => [([id, value]) => {
+    const el = document.getElementById(id);
+    if (el.type === "checkbox") el.checked = value; else el.value = value;
+    el.dispatchEvent(new Event(el.type === "checkbox" ? "change" : "input", { bubbles: true }));
+  }, [id, value]];
+
+  /* 上传触发的首次快照落库之后再改：只有改动本身能触发新的保存 */
+  for (const [name, act, read, want] of [
+    ["调色", input("adjBrightness", "1.3"), (s) => s.meta.adjB, "1.3"],
+    ["水印", input("wmEnable", true), (s) => s.meta.wmEnable, true],
+    ["文件名", input("fileName", "renamed"), (s) => s.meta.fileName, "renamed"],
+    ["旋转", [() => document.querySelector('[data-act="rotate-cw"]').click()], (s) => s.view.r, 90],
+    ["镜像", [() => document.querySelector('[data-act="flip-x"]').click()], (s) => s.view.fx, -1],
+  ]) {
+    test("只改" + name + "也会存快照", async ({ page }) => {
+      await freshPage(page);
+      expect(await uploadQuad(page)).toBe(true);
+      await waitSaved(page);
+      expect(read(await readSession(page))).not.toBe(want);
+      await page.evaluate(...act);
+      await expect.poll(async () => read(await readSession(page)), { timeout: 5000 }).toBe(want);
+    });
+  }
+});
+
 /* ---------- 尺寸适配模式 ---------- */
 test.describe("尺寸适配", () => {
   test("stretch/contain/cover 输出正确", async ({ page }) => {
@@ -636,6 +711,58 @@ test.describe("水印定位", () => {
     const b = await quads();
     expect(a.tl).toBeGreaterThan(a.br * 3);
     expect(b.br).toBeGreaterThan(b.tl * 3);
+  });
+});
+
+/* ---------- 裁剪越界 ---------- */
+test.describe("裁剪越界", () => {
+  /* 从 (50%,50%) 拖到画布外，应用后返回裁剪结果的尺寸与透明像素数 */
+  const dragOut = (page, aspect, fx, fy) => page.evaluate(([aspect, fx, fy]) => {
+    document.getElementById("stripAspect").value = aspect;
+    const canvas = document.getElementById("canvas");
+    const r = canvas.getBoundingClientRect();
+    const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent("pointer" + type, {
+      bubbles: true, pointerId: 1, isPrimary: true, pointerType: "mouse",
+      clientX: r.left + r.width * x, clientY: r.top + r.height * y,
+    }));
+    fire("down", 0.5, 0.5); fire("move", fx, fy); fire("up", fx, fy);
+    document.getElementById("cropApply").click();
+    const s = window.__pc_lastSrcCanvas;
+    const d = s.getContext("2d").getImageData(0, 0, s.width, s.height).data;
+    let clear = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] < 255) clear++;
+    return { w: s.width, h: s.height, clear };
+  }, [aspect, fx, fy]);
+
+  for (const [name, aspect, fx, fy, w, h] of [
+    ["自由比例拖出右下角", "free", 1.4, 1.3, 100, 100],
+    ["自由比例拖出左上角", "free", -0.4, -0.3, 100, 100],
+    ["16:9 补齐的边越界时保持比例", "16:9", 0.6, 1.5, 100, 56],
+  ]) {
+    test(name + "，不留透明边", async ({ page }) => {
+      await freshPage(page);
+      expect(await uploadQuad(page)).toBe(true);
+      const res = await dragOut(page, aspect, fx, fy);
+      expect(res.clear).toBe(0);
+      expect(Math.abs(res.w - w)).toBeLessThanOrEqual(1);
+      expect(Math.abs(res.h - h)).toBeLessThanOrEqual(1);
+    });
+  }
+
+  test("键盘扩选到画布外，不留透明边", async ({ page }) => {
+    await freshPage(page);
+    expect(await uploadQuad(page)).toBe(true);
+    const res = await page.evaluate(() => {
+      const canvas = document.getElementById("canvas");
+      const kd = (key, shiftKey) => canvas.dispatchEvent(
+        new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+      kd("ArrowRight", false);
+      for (let i = 0; i < 60; i++) kd("ArrowRight", true);
+      kd("Enter", false);
+      const s = window.__pc_lastSrcCanvas;
+      return { w: s.width, right: s.getContext("2d").getImageData(s.width - 1, 0, 1, 1).data[3] };
+    });
+    expect(res).toEqual({ w: 120, right: 255 });
   });
 });
 

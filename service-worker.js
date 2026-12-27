@@ -7,7 +7,7 @@
    改版只动 index.html 一处，清单自动换新，无需手工同步。
    页面无第三方脚本；自托管字体随 index.html 入清单。
    ============================================================ */
-const CACHE = "photochange-c3a630b9";
+const CACHE = "photochange-5ed3a4e7";
 
 /* 与版本号无关的固定资源（懒加载库也预缓存，保证离线 PDF/HEIC 可用） */
 const STATIC = [
